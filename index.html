@@ -1,0 +1,1171 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>Little Browser Child</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #1a1a2e; display: flex; justify-content: center; align-items: center; height: 100vh; font-family: 'Courier New', monospace; }
+
+#app { display: flex; width: 1000px; height: 520px; border: 3px solid #444; border-radius: 8px; overflow: hidden; background: #0d0d1a; }
+
+/* Game Canvas side */
+#game-side { position: relative; flex: 0 0 700px; height: 100%; }
+#gameCanvas { display: block; width: 700px; height: 520px; image-rendering: pixelated; }
+
+/* Chat side */
+#chat-side { flex: 1; display: flex; flex-direction: column; background: #16213e; border-left: 2px solid #333; }
+#chat-header { padding: 10px 14px; background: #0f3460; color: #e0e0e0; font-size: 13px; letter-spacing: 1px; border-bottom: 1px solid #333; }
+#chat-log { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+#chat-log::-webkit-scrollbar { width: 4px; }
+#chat-log::-webkit-scrollbar-thumb { background: #444; border-radius: 2px; }
+
+.chat-entry { display: flex; gap: 8px; align-items: flex-start; animation: fadeIn 0.3s ease; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+.chat-avatar { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0; }
+.chat-avatar.child { background: #e07b39; }
+.chat-avatar.player { background: #2e6fd9; }
+.chat-body { flex: 1; }
+.chat-name { font-size: 10px; color: #888; margin-bottom: 2px; }
+.chat-text { font-size: 12px; color: #e0e0e0; line-height: 1.5; background: #1e2d4a; padding: 6px 10px; border-radius: 12px; display: inline-block; max-width: 100%; word-break: break-all; }
+.chat-entry.player .chat-text { background: #1a3a6e; }
+
+#chat-input-area { padding: 10px; border-top: 1px solid #333; display: flex; gap: 6px; }
+#chat-input { flex: 1; background: #1e2d4a; border: 1px solid #444; border-radius: 20px; padding: 8px 14px; color: #e0e0e0; font-size: 12px; outline: none; }
+#chat-input:focus { border-color: #2e6fd9; }
+#chat-send { background: #2e6fd9; border: none; border-radius: 20px; padding: 8px 14px; color: white; font-size: 12px; cursor: pointer; }
+#chat-send:hover { background: #1a5cc8; }
+#chat-send:disabled { background: #444; cursor: not-allowed; }
+
+/* Start screen overlay */
+#start-screen {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.85);
+  display: flex; align-items: center; justify-content: center; z-index: 100;
+}
+#start-box {
+  background: #16213e; border: 2px solid #2e6fd9; border-radius: 16px;
+  padding: 40px 48px; text-align: center; width: 340px;
+}
+#start-box h1 { color: #e0e0e0; font-size: 20px; margin-bottom: 8px; letter-spacing: 2px; }
+#start-box p { color: #aaa; font-size: 12px; margin-bottom: 28px; line-height: 1.7; }
+#name-input {
+  width: 100%; background: #1e2d4a; border: 1px solid #444; border-radius: 8px;
+  padding: 10px 14px; color: #e0e0e0; font-size: 14px; outline: none; text-align: center;
+  margin-bottom: 20px;
+}
+#name-input:focus { border-color: #2e6fd9; }
+#start-btn {
+  background: #2e6fd9; border: none; border-radius: 8px; padding: 12px 32px;
+  color: white; font-size: 14px; cursor: pointer; letter-spacing: 1px;
+}
+#start-btn:hover { background: #1a5cc8; }
+
+/* Ollama error toast */
+#error-toast {
+  display: none; position: absolute; bottom: 10px; left: 10px; right: 10px;
+  background: #5c1a1a; color: #ffaaaa; border-radius: 6px;
+  padding: 8px 12px; font-size: 11px; z-index: 50;
+}
+</style>
+</head>
+<body>
+
+<div id="start-screen">
+  <div id="start-box">
+    <h1>Little Browser Child</h1>
+    <p>この子に名前をつけてあげてください。<br>自由で明るく、すくすく育ちます。</p>
+    <input id="name-input" type="text" maxlength="10" placeholder="わたた" />
+    <br>
+    <button id="start-btn">はじめる</button>
+  </div>
+</div>
+
+<div id="app">
+  <div id="game-side">
+    <canvas id="gameCanvas" width="700" height="520"></canvas>
+    <div id="error-toast"></div>
+  </div>
+  <div id="chat-side">
+    <div id="chat-header">💬 チャット</div>
+    <div id="chat-log"></div>
+    <div id="chat-input-area">
+      <input id="chat-input" type="text" placeholder="話しかけてみよう..." maxlength="100" />
+      <button id="chat-send">送る</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// =====================
+// CONFIG
+// =====================
+const OLLAMA_URL = 'http://localhost:11434/api/chat';
+const OLLAMA_MODEL = 'qwen2.5:7b';
+const MONOLOGUE_INTERVAL_MIN = 120000; // 2min
+const MONOLOGUE_INTERVAL_MAX = 180000; // 3min
+const BUBBLE_DURATION = 8000;
+const BED_X = 460;  // center x of bed (drawBed starts at 390, width 140)
+const BED_Y = 210;  // top y of bed
+
+// =====================
+// STATE
+// =====================
+let childName = 'ひなた';
+let chatHistory = []; // for Ollama conversation context
+let bubbleTimer = null;
+let bubble = { text: '', alpha: 0, timer: 0 };
+let monologueTimer = null;
+let isWaitingAI = false;
+
+// Game time: 1 real second = 1 game minute, 24 real minutes = 1 game day
+let gameMinutes = 360; // start at 6:00 AM
+
+// =====================
+// PIXEL ART SPRITES
+// =====================
+// Color palette
+const C = {
+  _: null,          // transparent
+  S: '#f5c8a0',     // skin
+  H: '#4a2f1a',     // hair dark
+  h: '#7a4f2a',     // hair mid
+  E: '#3a2010',     // eye
+  T: '#e8734a',     // shirt orange
+  t: '#c85a30',     // shirt shadow
+  P: '#5a8ae0',     // pants blue
+  p: '#3a6abf',     // pants shadow
+  s: '#c0956a',     // shoe brown
+  W: '#ffffff',     // white
+  N: '#f0b090',     // skin shadow
+};
+
+// 16x16 sprite frames
+const SPRITES = {
+  idle0: [
+    '_','_','_','_','H','H','H','H','H','H','_','_','_','_','_','_',
+    '_','_','_','H','h','h','h','h','h','H','H','_','_','_','_','_',
+    '_','_','_','H','S','S','S','S','S','S','H','_','_','_','_','_',
+    '_','_','_','H','S','E','S','S','E','S','H','_','_','_','_','_',
+    '_','_','_','H','S','S','S','W','S','S','H','_','_','_','_','_',
+    '_','_','_','_','H','S','S','S','S','H','_','_','_','_','_','_',
+    '_','_','_','T','T','T','T','T','T','T','T','_','_','_','_','_',
+    '_','_','T','T','t','T','T','T','T','t','T','T','_','_','_','_',
+    '_','_','T','_','_','T','T','T','T','_','_','T','_','_','_','_',
+    '_','_','_','_','_','P','P','P','P','_','_','_','_','_','_','_',
+    '_','_','_','_','P','P','p','p','P','P','_','_','_','_','_','_',
+    '_','_','_','_','P','P','_','_','P','P','_','_','_','_','_','_',
+    '_','_','_','_','P','P','_','_','P','P','_','_','_','_','_','_',
+    '_','_','_','_','s','s','_','_','s','s','_','_','_','_','_','_',
+    '_','_','_','_','s','s','_','_','s','s','_','_','_','_','_','_',
+    '_','_','_','_','_','_','_','_','_','_','_','_','_','_','_','_',
+  ],
+  idle1: [
+    '_','_','_','_','H','H','H','H','H','H','_','_','_','_','_','_',
+    '_','_','_','H','h','h','h','h','h','H','H','_','_','_','_','_',
+    '_','_','_','H','S','S','S','S','S','S','H','_','_','_','_','_',
+    '_','_','_','H','S','E','S','S','E','S','H','_','_','_','_','_',
+    '_','_','_','H','S','S','W','S','S','S','H','_','_','_','_','_',
+    '_','_','_','_','H','S','S','S','S','H','_','_','_','_','_','_',
+    '_','_','_','T','T','T','T','T','T','T','T','_','_','_','_','_',
+    '_','_','T','T','t','T','T','T','T','t','T','T','_','_','_','_',
+    '_','_','T','_','_','T','T','T','T','_','_','T','_','_','_','_',
+    '_','_','_','_','_','P','P','P','P','_','_','_','_','_','_','_',
+    '_','_','_','_','P','P','p','p','P','P','_','_','_','_','_','_',
+    '_','_','_','_','P','P','_','_','P','P','_','_','_','_','_','_',
+    '_','_','_','_','P','p','_','_','p','P','_','_','_','_','_','_',
+    '_','_','_','_','s','s','_','_','s','s','_','_','_','_','_','_',
+    '_','_','_','_','s','_','_','_','_','s','_','_','_','_','_','_',
+    '_','_','_','_','_','_','_','_','_','_','_','_','_','_','_','_',
+  ],
+  walkL0: [
+    '_','_','_','_','H','H','H','H','H','H','_','_','_','_','_','_',
+    '_','_','_','H','h','h','h','h','h','H','H','_','_','_','_','_',
+    '_','_','_','H','S','S','S','S','S','S','H','_','_','_','_','_',
+    '_','_','_','H','S','E','S','S','E','S','H','_','_','_','_','_',
+    '_','_','_','H','S','S','S','S','S','S','H','_','_','_','_','_',
+    '_','_','_','_','H','S','S','S','S','H','_','_','_','_','_','_',
+    '_','_','_','T','T','T','T','T','T','T','T','_','_','_','_','_',
+    '_','T','T','T','t','T','T','T','T','t','T','_','_','_','_','_',
+    'T','T','_','_','_','T','T','T','T','_','_','_','_','_','_','_',
+    '_','_','_','_','_','P','P','P','P','_','_','_','_','_','_','_',
+    '_','_','_','_','P','P','p','p','P','P','_','_','_','_','_','_',
+    '_','_','_','P','P','P','_','_','P','_','_','_','_','_','_','_',
+    '_','_','_','P','P','_','_','_','_','P','_','_','_','_','_','_',
+    '_','_','_','s','s','_','_','_','_','s','_','_','_','_','_','_',
+    '_','_','s','s','_','_','_','_','_','_','_','_','_','_','_','_',
+    '_','_','_','_','_','_','_','_','_','_','_','_','_','_','_','_',
+  ],
+  walkL1: [
+    '_','_','_','_','H','H','H','H','H','H','_','_','_','_','_','_',
+    '_','_','_','H','h','h','h','h','h','H','H','_','_','_','_','_',
+    '_','_','_','H','S','S','S','S','S','S','H','_','_','_','_','_',
+    '_','_','_','H','S','E','S','S','E','S','H','_','_','_','_','_',
+    '_','_','_','H','S','S','S','S','S','S','H','_','_','_','_','_',
+    '_','_','_','_','H','S','S','S','S','H','_','_','_','_','_','_',
+    '_','_','_','T','T','T','T','T','T','T','T','_','_','_','_','_',
+    '_','T','T','T','t','T','T','T','T','t','T','_','_','_','_','_',
+    '_','_','T','_','_','T','T','T','T','_','T','T','_','_','_','_',
+    '_','_','_','_','_','P','P','P','P','_','_','_','_','_','_','_',
+    '_','_','_','_','P','P','p','p','P','P','_','_','_','_','_','_',
+    '_','_','_','_','_','P','_','_','P','P','P','_','_','_','_','_',
+    '_','_','_','P','_','_','_','_','_','P','P','_','_','_','_','_',
+    '_','_','_','s','_','_','_','_','_','s','s','_','_','_','_','_',
+    '_','_','_','_','_','_','_','_','s','s','_','_','_','_','_','_',
+    '_','_','_','_','_','_','_','_','_','_','_','_','_','_','_','_',
+  ],
+};
+// walkR mirrors walkL horizontally
+function mirrorSprite(sp) {
+  const result = [];
+  for (let r = 0; r < 16; r++) {
+    const row = sp.slice(r*16, r*16+16);
+    result.push(...row.slice().reverse());
+  }
+  return result;
+}
+SPRITES.walkR0 = mirrorSprite(SPRITES.walkL0);
+SPRITES.walkR1 = mirrorSprite(SPRITES.walkL1);
+SPRITES.play0 = SPRITES.idle0;
+SPRITES.play1 = SPRITES.idle1;
+
+// =====================
+// TIME SYSTEM
+// =====================
+function getGameTime() {
+  const totalMin = Math.floor(gameMinutes) % 1440;
+  return { h: Math.floor(totalMin / 60), m: totalMin % 60 };
+}
+
+function getTimePhase() {
+  const { h } = getGameTime();
+  if (h >= 6 && h < 10) return 'morning';
+  if (h >= 10 && h < 17) return 'day';
+  if (h >= 17 && h < 20) return 'evening';
+  return 'night';
+}
+
+function lerpColor(a, b, t) {
+  const p = c => [parseInt(c.slice(1,3),16), parseInt(c.slice(3,5),16), parseInt(c.slice(5,7),16)];
+  const [ar,ag,ab] = p(a), [br,bg,bb] = p(b);
+  return `rgb(${Math.round(ar+(br-ar)*t)},${Math.round(ag+(bg-ag)*t)},${Math.round(ab+(bb-ab)*t)})`;
+}
+
+function getSkyColor() {
+  const { h, m } = getGameTime();
+  const hf = h + m / 60;
+  const stops = [
+    [0,'#020818'],[5,'#020818'],[6,'#e06030'],[8,'#87ceeb'],
+    [10,'#7ab8d8'],[17,'#7ab8d8'],[18,'#e07030'],[20,'#2a1040'],
+    [22,'#020818'],[24,'#020818'],
+  ];
+  let i = 0;
+  while (i < stops.length - 2 && stops[i+1][0] <= hf) i++;
+  const t = (hf - stops[i][0]) / (stops[i+1][0] - stops[i][0]);
+  return lerpColor(stops[i][1], stops[i+1][1], Math.max(0, Math.min(1, t)));
+}
+
+function updateGameTime(dt) {
+  gameMinutes += dt / 1000;
+}
+
+// =====================
+// CANVAS / RENDER
+// =====================
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const SCALE = 3;
+const SPRITE_SIZE = 16 * SCALE; // 48px
+
+// Room objects
+const ROOM = {
+  floorY: 370,
+  wallColor: '#c8b89a',
+  floorColor: '#8b6914',
+  floorLineColor: '#7a5a0a',
+};
+
+// Toys in the room
+const toys = [
+  { x: 120, y: ROOM.floorY - 18, type: 'block', color: '#e05050', size: 18 },
+  { x: 160, y: ROOM.floorY - 14, type: 'block', color: '#50a0e0', size: 14 },
+  { x: 300, y: ROOM.floorY - 20, type: 'dino', color: '#50c060' },
+  { x: 500, y: ROOM.floorY - 22, type: 'ball', color: '#e0a030', r: 14 },
+  { x: 420, y: ROOM.floorY - 16, type: 'block', color: '#a050e0', size: 16 },
+];
+
+// Character
+const char = {
+  x: 350, y: ROOM.floorY - SPRITE_SIZE,
+  vx: 0,
+  state: 'idle', // idle | walkL | walkR | play
+  frame: 0,
+  frameTimer: 0,
+  targetX: 350,
+  heldToy: null,
+  stateTimer: 0,
+  goingToBed: false,
+};
+
+function drawBackground() {
+  // Sky/wall
+  ctx.fillStyle = ROOM.wallColor;
+  ctx.fillRect(0, 0, 700, ROOM.floorY);
+
+  // Wallpaper pattern (subtle dots)
+  ctx.fillStyle = 'rgba(0,0,0,0.04)';
+  for (let x = 20; x < 700; x += 40) {
+    for (let y = 20; y < ROOM.floorY; y += 40) {
+      ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI*2); ctx.fill();
+    }
+  }
+
+  // Floor
+  ctx.fillStyle = ROOM.floorColor;
+  ctx.fillRect(0, ROOM.floorY, 700, 520 - ROOM.floorY);
+  ctx.fillStyle = ROOM.floorLineColor;
+  for (let x = 0; x < 700; x += 80) {
+    ctx.fillRect(x, ROOM.floorY, 2, 520 - ROOM.floorY);
+  }
+  for (let y = ROOM.floorY + 30; y < 520; y += 30) {
+    ctx.fillRect(0, y, 700, 1);
+  }
+
+  // Baseboard
+  ctx.fillStyle = '#d4c4a0';
+  ctx.fillRect(0, ROOM.floorY - 12, 700, 12);
+  ctx.fillStyle = '#b8a880';
+  ctx.fillRect(0, ROOM.floorY - 12, 700, 2);
+
+  // Window (left)
+  drawWindow(60, 60, 140, 160);
+
+  // Bookshelf (right)
+  drawBookshelf(540, 80, 130, 220);
+
+  // Toy box (center-left)
+  drawToyBox(50, 280, 90, 80);
+
+  // Small table (center)
+  drawTable(290, 290, 100, 70);
+
+  // Bed (right-center, against back wall)
+  drawBed(390, 210, 140, 140);
+
+  // Wall clock (center of wall)
+  drawClock(350, 105, 38);
+
+  // Ambient light overlay based on time of day
+  const phase = getTimePhase();
+  if (phase === 'night') {
+    ctx.fillStyle = 'rgba(0,0,30,0.52)';
+    ctx.fillRect(0, 0, 700, 520);
+    // Ceiling lamp glow
+    ctx.save();
+    const grad = ctx.createRadialGradient(350, 0, 0, 350, 0, 220);
+    grad.addColorStop(0, 'rgba(255,200,100,0.18)');
+    grad.addColorStop(1, 'rgba(255,200,100,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 700, 520);
+    ctx.restore();
+  } else if (phase === 'evening') {
+    ctx.fillStyle = 'rgba(200,60,0,0.07)';
+    ctx.fillRect(0, 0, 700, 520);
+  } else if (phase === 'morning') {
+    ctx.fillStyle = 'rgba(255,160,50,0.06)';
+    ctx.fillRect(0, 0, 700, 520);
+  }
+}
+
+function drawWindow(x, y, w, h) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+
+  ctx.fillStyle = getSkyColor();
+  ctx.fillRect(x, y, w, h);
+
+  const phase = getTimePhase();
+  if (phase === 'night') {
+    // Stars
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    [[x+20,y+20],[x+60,y+30],[x+100,y+15],[x+130,y+35],[x+40,y+65],[x+80,y+50]].forEach(([sx,sy]) => {
+      ctx.beginPath(); ctx.arc(sx, sy, 1.5, 0, Math.PI*2); ctx.fill();
+    });
+    // Moon
+    ctx.fillStyle = '#fffde0';
+    ctx.beginPath(); ctx.arc(x+110, y+35, 13, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = getSkyColor();
+    ctx.beginPath(); ctx.arc(x+117, y+32, 11, 0, Math.PI*2); ctx.fill();
+  } else if (phase === 'morning' || phase === 'evening') {
+    ctx.fillStyle = 'rgba(255,220,100,0.35)';
+    ctx.beginPath(); ctx.arc(x+w*0.7, y+h*0.65, 22, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,200,150,0.7)';
+    ctx.beginPath(); ctx.ellipse(x+30, y+40, 20, 12, 0, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x+55, y+34, 26, 14, 0, 0, Math.PI*2); ctx.fill();
+  } else {
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.beginPath(); ctx.ellipse(x+30, y+40, 20, 12, 0, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x+50, y+35, 25, 14, 0, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x+70, y+42, 18, 10, 0, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x+90, y+50, 15, 9, 0, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+
+  // Frame
+  ctx.strokeStyle = '#8b6914';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(x, y, w, h);
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(x+w/2, y); ctx.lineTo(x+w/2, y+h); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x, y+h/2); ctx.lineTo(x+w, y+h/2); ctx.stroke();
+}
+
+function drawBookshelf(x, y, w, h) {
+  ctx.fillStyle = '#8b5e3c';
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = '#6b3e1c';
+  // Shelves
+  for (let i = 1; i < 4; i++) {
+    ctx.fillRect(x, y + h/4*i - 4, w, 6);
+  }
+  // Books
+  const bookColors = ['#e05050','#50a0e0','#e0a030','#50c060','#a050e0','#e07050'];
+  let bx = x + 5;
+  for (let i = 0; i < 3; i++) {
+    let by = y + (h/4)*i + 5;
+    for (let j = 0; j < 5; j++) {
+      ctx.fillStyle = bookColors[(i*5+j) % bookColors.length];
+      ctx.fillRect(bx + j*22, by, 18, h/4 - 14);
+    }
+  }
+}
+
+function drawToyBox(x, y, w, h) {
+  ctx.fillStyle = '#c87038';
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = '#a85020';
+  ctx.fillRect(x, y, w, 14);
+  // Stars decoration
+  ctx.fillStyle = '#f0d060';
+  for (let i = 0; i < 3; i++) {
+    drawStar(ctx, x + 15 + i*28, y + h/2 + 8, 6);
+  }
+  // Latch
+  ctx.fillStyle = '#d4a030';
+  ctx.fillRect(x + w/2 - 8, y + 6, 16, 8);
+}
+
+function drawStar(ctx, cx, cy, r) {
+  ctx.beginPath();
+  for (let i = 0; i < 5; i++) {
+    const a = (i * 4 * Math.PI / 5) - Math.PI/2;
+    const b = (i * 4 * Math.PI / 5 + 2*Math.PI/5) - Math.PI/2;
+    if (i === 0) ctx.moveTo(cx + r*Math.cos(a), cy + r*Math.sin(a));
+    else ctx.lineTo(cx + r*Math.cos(a), cy + r*Math.sin(a));
+    ctx.lineTo(cx + r*0.4*Math.cos(b), cy + r*0.4*Math.sin(b));
+  }
+  ctx.closePath(); ctx.fill();
+}
+
+function drawClock(cx, cy, r) {
+  const { h, m } = getGameTime();
+  // Face
+  ctx.fillStyle = '#f5edd8';
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#7a5020';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.stroke();
+  // Tick marks
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+    const len = i % 3 === 0 ? r * 0.22 : r * 0.12;
+    ctx.strokeStyle = '#5a3010';
+    ctx.lineWidth = i % 3 === 0 ? 2.5 : 1.5;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * (r - 5), cy + Math.sin(a) * (r - 5));
+    ctx.lineTo(cx + Math.cos(a) * (r - 5 - len), cy + Math.sin(a) * (r - 5 - len));
+    ctx.stroke();
+  }
+  // Hour hand
+  const hAngle = ((h % 12) + m / 60) / 12 * Math.PI * 2 - Math.PI / 2;
+  ctx.strokeStyle = '#2a1008';
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(hAngle) * r * 0.52, cy + Math.sin(hAngle) * r * 0.52);
+  ctx.stroke();
+  // Minute hand
+  const mAngle = m / 60 * Math.PI * 2 - Math.PI / 2;
+  ctx.strokeStyle = '#4a2010';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(mAngle) * r * 0.72, cy + Math.sin(mAngle) * r * 0.72);
+  ctx.stroke();
+  // Center pin
+  ctx.fillStyle = '#e04020';
+  ctx.beginPath(); ctx.arc(cx, cy, 3.5, 0, Math.PI*2); ctx.fill();
+  ctx.lineCap = 'butt';
+}
+
+function drawBed(x, y, w, h) {
+  // Frame
+  ctx.fillStyle = '#8b5e3c';
+  ctx.fillRect(x, y, w, h);
+
+  // Headboard (top, against wall)
+  ctx.fillStyle = '#6b3e1c';
+  ctx.fillRect(x, y, w, 22);
+  // Headboard top cap
+  ctx.fillStyle = '#9a6e4c';
+  ctx.fillRect(x + 4, y + 2, w - 8, 8);
+
+  // Mattress base
+  ctx.fillStyle = '#e8e0d4';
+  ctx.fillRect(x + 6, y + 22, w - 12, h - 28);
+
+  // Pillow
+  ctx.fillStyle = '#fffaf6';
+  roundRect(ctx, x + 14, y + 26, w - 28, 26, 5);
+  ctx.fill();
+  ctx.strokeStyle = '#ddd0c8';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  // Pillow crease
+  ctx.strokeStyle = '#e8e0d8';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x + w/2, y + 28);
+  ctx.lineTo(x + w/2, y + 50);
+  ctx.stroke();
+
+  // Blanket
+  ctx.fillStyle = '#a8c4e8';
+  roundRect(ctx, x + 6, y + 56, w - 12, h - 62, 4);
+  ctx.fill();
+  // Blanket fold edge
+  ctx.fillStyle = '#90b0d8';
+  ctx.fillRect(x + 6, y + 56, w - 12, 8);
+  // Blanket stripes
+  ctx.fillStyle = '#98b8e0';
+  for (let i = 0; i < 3; i++) {
+    ctx.fillRect(x + 16 + i * 36, y + 68, 20, 3);
+  }
+
+  // Footboard
+  ctx.fillStyle = '#6b3e1c';
+  ctx.fillRect(x, y + h - 8, w, 8);
+  ctx.fillStyle = '#9a6e4c';
+  ctx.fillRect(x + 4, y + h - 8, w - 8, 4);
+
+  // Legs
+  ctx.fillStyle = '#5a3010';
+  ctx.fillRect(x + 2, y + h, 8, 12);
+  ctx.fillRect(x + w - 10, y + h, 8, 12);
+}
+
+function drawTable(x, y, w, h) {
+  ctx.fillStyle = '#a07040';
+  ctx.fillRect(x, y, w, 10);
+  ctx.fillStyle = '#8b5e30';
+  ctx.fillRect(x+8, y+10, 10, h-10);
+  ctx.fillRect(x+w-18, y+10, 10, h-10);
+}
+
+function drawToys() {
+  toys.forEach(toy => {
+    if (toy === char.heldToy) return;
+    drawToy(toy, toy.x, toy.y);
+  });
+}
+
+function drawToy(toy, x, y) {
+  if (toy.type === 'block') {
+    ctx.fillStyle = toy.color;
+    ctx.fillRect(x - toy.size/2, y - toy.size, toy.size, toy.size);
+    ctx.fillStyle = 'rgba(255,255,255,0.3)';
+    ctx.fillRect(x - toy.size/2, y - toy.size, toy.size, toy.size/3);
+  } else if (toy.type === 'ball') {
+    ctx.beginPath();
+    ctx.arc(x, y - toy.r, toy.r, 0, Math.PI*2);
+    ctx.fillStyle = toy.color;
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    ctx.beginPath(); ctx.arc(x-toy.r*0.3, y-toy.r*1.4, toy.r*0.3, 0, Math.PI*2); ctx.fill();
+    // seam
+    ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x, y-toy.r, toy.r, 0, Math.PI); ctx.stroke();
+  } else if (toy.type === 'dino') {
+    ctx.fillStyle = toy.color;
+    // Body
+    ctx.fillRect(x-10, y-22, 20, 16);
+    // Head
+    ctx.fillRect(x+6, y-30, 14, 14);
+    // Eye
+    ctx.fillStyle = '#333';
+    ctx.fillRect(x+14, y-27, 3, 3);
+    // Tail
+    ctx.fillStyle = toy.color;
+    ctx.beginPath();
+    ctx.moveTo(x-10, y-16); ctx.lineTo(x-22, y-6); ctx.lineTo(x-10, y-10);
+    ctx.fill();
+    // Legs
+    ctx.fillRect(x-8, y-6, 6, 8);
+    ctx.fillRect(x+4, y-6, 6, 8);
+    // Spikes
+    ctx.fillStyle = '#308040';
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.moveTo(x-6+i*8, y-22);
+      ctx.lineTo(x-2+i*8, y-28);
+      ctx.lineTo(x+2+i*8, y-22);
+      ctx.fill();
+    }
+  }
+}
+
+function drawSprite(spriteData, x, y) {
+  for (let row = 0; row < 16; row++) {
+    for (let col = 0; col < 16; col++) {
+      const key = spriteData[row*16+col];
+      if (key === '_' || !C[key]) continue;
+      ctx.fillStyle = C[key];
+      ctx.fillRect(x + col*SCALE, y + row*SCALE, SCALE, SCALE);
+    }
+  }
+}
+
+function getSpriteName() {
+  if (char.state === 'idle') return char.frame === 0 ? 'idle0' : 'idle1';
+  if (char.state === 'walkL') return char.frame === 0 ? 'walkL0' : 'walkL1';
+  if (char.state === 'walkR') return char.frame === 0 ? 'walkR0' : 'walkR1';
+  if (char.state === 'play') return char.frame === 0 ? 'play0' : 'play1';
+  return 'idle0';
+}
+
+function drawCharacter() {
+  if (char.state === 'sleep') {
+    drawSleepingCharacter();
+    return;
+  }
+  const spriteName = getSpriteName();
+  drawSprite(SPRITES[spriteName], Math.round(char.x - SPRITE_SIZE/2), Math.round(char.y));
+  if (char.heldToy) {
+    drawToy(char.heldToy, char.x + 22, char.y + 10);
+  }
+}
+
+function drawSleepingCharacter() {
+  const cx = BED_X;
+  const pillarY = BED_Y + 38; // center of pillow area
+
+  // Head on pillow
+  ctx.fillStyle = '#4a2f1a'; // hair
+  ctx.fillRect(cx - 12, pillarY - 11, 24, 9);
+  ctx.fillStyle = '#7a4f2a';
+  ctx.fillRect(cx - 10, pillarY - 8, 20, 6);
+  ctx.fillStyle = '#f5c8a0'; // face
+  ctx.fillRect(cx - 9, pillarY - 2, 18, 14);
+  // Closed eyes
+  ctx.fillStyle = '#3a2010';
+  ctx.fillRect(cx - 5, pillarY + 3, 4, 2);
+  ctx.fillRect(cx + 1, pillarY + 3, 4, 2);
+  // Peaceful smile
+  ctx.fillRect(cx - 2, pillarY + 8, 4, 1);
+
+  // Body lump under blanket (re-draw blanket section over body area)
+  ctx.fillStyle = '#a8c4e8';
+  roundRect(ctx, cx - 28, BED_Y + 56, 56, 78, 4);
+  ctx.fill();
+  ctx.fillStyle = '#98b8e0';
+  ctx.fillRect(cx - 28, BED_Y + 56, 56, 7);
+  // Blanket texture stripes
+  ctx.fillStyle = '#b8d4f0';
+  for (let i = 0; i < 2; i++) {
+    ctx.fillRect(cx - 18 + i * 26, BED_Y + 70, 14, 3);
+  }
+}
+
+function drawZZZ() {
+  if (char.state !== 'sleep') return;
+  const now = Date.now();
+  ctx.save();
+  ctx.font = 'bold 12px "Courier New", monospace';
+  for (let i = 0; i < 3; i++) {
+    const cycle = ((now / 900) + i * 0.33) % 1;
+    if (cycle > 0.85) continue; // brief pause between cycles
+    const alpha = cycle < 0.15 ? cycle / 0.15 : cycle > 0.65 ? (0.85 - cycle) / 0.2 : 1;
+    const size = 10 + i * 4;
+    const fx = BED_X + 18 + i * 10;
+    const fy = BED_Y + 30 - cycle * 45;
+    ctx.globalAlpha = alpha * 0.85;
+    ctx.font = `bold ${size}px "Courier New", monospace`;
+    ctx.fillStyle = '#8090c8';
+    ctx.fillText('z', fx, fy);
+  }
+  ctx.restore();
+}
+
+function drawBubble() {
+  if (bubble.alpha <= 0 || !bubble.text) return;
+  ctx.save();
+  ctx.globalAlpha = bubble.alpha;
+  const bx = Math.round(char.x);
+  const by = Math.round(char.y) - 10;
+  const pad = 10;
+  const maxW = 180;
+  ctx.font = 'bold 13px "Courier New", monospace';
+  // Wrap text
+  const words = bubble.text.split('');
+  const lines = [];
+  let line = '';
+  for (const ch of words) {
+    const test = line + ch;
+    if (ctx.measureText(test).width > maxW - pad*2) {
+      lines.push(line); line = ch;
+    } else { line = test; }
+  }
+  if (line) lines.push(line);
+  const lineH = 18;
+  const bw = Math.min(maxW, Math.max(...lines.map(l => ctx.measureText(l).width)) + pad*2);
+  const bh = lines.length * lineH + pad * 2;
+  let rx = bx - bw/2;
+  if (rx < 4) rx = 4;
+  if (rx + bw > 696) rx = 696 - bw;
+  const ry = by - bh - 14;
+  // Box
+  ctx.fillStyle = '#fffde7';
+  ctx.strokeStyle = '#e07b39';
+  ctx.lineWidth = 2;
+  roundRect(ctx, rx, ry, bw, bh, 10);
+  ctx.fill(); ctx.stroke();
+  // Tail
+  ctx.beginPath();
+  ctx.moveTo(bx - 8, ry + bh);
+  ctx.lineTo(bx, ry + bh + 14);
+  ctx.lineTo(bx + 8, ry + bh);
+  ctx.fillStyle = '#fffde7';
+  ctx.fill();
+  ctx.strokeStyle = '#e07b39';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(bx - 8, ry + bh + 1);
+  ctx.lineTo(bx, ry + bh + 14);
+  ctx.lineTo(bx + 8, ry + bh + 1);
+  ctx.stroke();
+  // Text
+  ctx.fillStyle = '#3a2010';
+  lines.forEach((l, i) => {
+    ctx.fillText(l, rx + pad, ry + pad + 13 + i * lineH);
+  });
+  ctx.restore();
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.lineTo(x+w-r, y); ctx.quadraticCurveTo(x+w, y, x+w, y+r);
+  ctx.lineTo(x+w, y+h-r); ctx.quadraticCurveTo(x+w, y+h, x+w-r, y+h);
+  ctx.lineTo(x+r, y+h); ctx.quadraticCurveTo(x, y+h, x, y+h-r);
+  ctx.lineTo(x, y+r); ctx.quadraticCurveTo(x, y, x+r, y);
+  ctx.closePath();
+}
+
+// =====================
+// CHARACTER LOGIC
+// =====================
+function isNightTime() {
+  const { h } = getGameTime();
+  return h >= 22 || h < 6;
+}
+
+function pickNextState() {
+  if (isNightTime()) {
+    // Head to bed
+    char.heldToy = null;
+    char.goingToBed = true;
+    char.targetX = BED_X;
+    char.state = BED_X < char.x ? 'walkL' : 'walkR';
+    char.stateTimer = 20000;
+    return;
+  }
+  char.goingToBed = false;
+  const r = Math.random();
+  if (r < 0.3) {
+    const tx = 80 + Math.random() * 540;
+    char.targetX = tx;
+    char.state = tx < char.x ? 'walkL' : 'walkR';
+    char.stateTimer = 8000 + Math.random() * 8000;
+  } else if (r < 0.6) {
+    const nearest = toys.reduce((a, b) => Math.abs(b.x - char.x) < Math.abs(a.x - char.x) ? b : a);
+    char.targetX = nearest.x;
+    char.state = nearest.x < char.x ? 'walkL' : 'walkR';
+    char.heldToy = nearest;
+    char.stateTimer = 10000 + Math.random() * 8000;
+  } else {
+    char.state = 'idle';
+    char.heldToy = null;
+    char.stateTimer = 5000 + Math.random() * 5000;
+  }
+}
+
+let lastTime = 0;
+function updateCharacter(dt) {
+  // Bubble fade (always runs)
+  if (bubble.timer > 0) {
+    bubble.timer -= dt;
+    const fadeStart = 1500;
+    bubble.alpha = bubble.timer < fadeStart ? bubble.timer / fadeStart : 1;
+    if (bubble.timer <= 0) { bubble.alpha = 0; bubble.text = ''; }
+  }
+
+  // Sleep state: only check for wake-up
+  if (char.state === 'sleep') {
+    if (!isNightTime()) {
+      char.state = 'idle';
+      char.x = BED_X;
+      char.goingToBed = false;
+      char.stateTimer = 3000;
+      setTimeout(() => askOllama('ゲーム内の朝になりました。ぐっすり眠れた！という感じで朝の一言をつぶやいて。', true), 1000);
+    }
+    return;
+  }
+
+  // Frame animation
+  char.frameTimer += dt;
+  const frameDur = char.state === 'idle' ? 600 : 200;
+  if (char.frameTimer > frameDur) {
+    char.frame = 1 - char.frame;
+    char.frameTimer = 0;
+  }
+
+  // Movement
+  if (char.state === 'walkL' || char.state === 'walkR') {
+    const speed = 60;
+    const dx = char.targetX - char.x;
+    if (Math.abs(dx) < 3) {
+      char.x = char.targetX;
+      if (char.goingToBed) {
+        char.state = 'sleep';
+        char.stateTimer = 999999;
+      } else {
+        char.state = Math.random() < 0.5 ? 'idle' : 'play';
+      }
+    } else {
+      char.x += Math.sign(dx) * speed * (dt / 1000);
+    }
+  }
+
+  // State timer
+  char.stateTimer -= dt;
+  if (char.stateTimer <= 0) {
+    pickNextState();
+  }
+}
+
+function showBubble(text) {
+  bubble.text = text;
+  bubble.alpha = 1;
+  bubble.timer = BUBBLE_DURATION;
+}
+
+function getActivityContext() {
+  const { h, m } = getGameTime();
+  const phase = getTimePhase();
+  const phaseJa = { morning:'朝', day:'昼', evening:'夕方', night:'夜' }[phase];
+  const timeStr = `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
+  let activity = 'のんびりしています';
+  if (char.state === 'sleep') {
+    activity = 'ぐっすり眠っています';
+  } else if (char.state === 'play' && char.heldToy) {
+    const names = { block:'積み木', ball:'ボール', dino:'恐竜のおもちゃ' };
+    activity = `${names[char.heldToy.type] || 'おもちゃ'}で遊んでいます`;
+  } else if (char.state === 'walkL' || char.state === 'walkR') {
+    activity = char.goingToBed ? 'ベッドに向かっています' : '部屋の中を歩いています';
+  }
+  return `ゲーム内の時刻は${phaseJa}の${timeStr}です。今、${activity}。`;
+}
+
+// =====================
+// FALLBACK LINES (Ollama未接続時・状況別)
+// =====================
+const FALLBACK_LINES = {
+  morning: [
+    'おはよう！きょうもたのしいことあるかな！',
+    'よくねれたよ！きょうはなにしてあそぼう？',
+    'あさごはんたべたいな、おなかぺこぺこ！',
+    'きょうはいいてんきかな？',
+    'うーん、ねむいけどあそびたい！',
+    'あさだよ！がんばるぞ！',
+    'ゆめでひこうきにのったんだよ！たのしかった！',
+  ],
+  day: [
+    'きょうはなにしようかな〜',
+    'もっといっぱいあそびたい！',
+    'おひさまあたたかいね〜',
+    'たのしいな！',
+    'だれかあそびにこないかな',
+    'ひまだなあ、なにしよう',
+    'おともだちとあそびたいな',
+    'このへや、すきだよ',
+    'きょうはいいことありそうな気がする！',
+    'ジャンプしたい気分！えいっ！',
+  ],
+  evening: [
+    'もうゆうがただね、はやいなあ',
+    'そとがあかくなってきたよ',
+    'ちょっとおなかすいてきたかも',
+    'きょうたのしかったなあ',
+    'もうちょっとだけあそぼうっと',
+    'ゆうやけきれいだね',
+    'あしたもたのしいといいな',
+  ],
+  night: [
+    'ねむくなってきたな〜',
+    'きょうはいっぱいあそんだね',
+    'そろそろねようかな',
+    'あくびがとまらないよ〜',
+    'ゆめでなにみようかな',
+    'もうちょっとだけおきてたい',
+    'ねむいけどまだあそびたい！',
+  ],
+  play_block: [
+    'つみきでおしろつくってるよ！すごいでしょ？',
+    'たかくつめるかなあ、えいえい！',
+    'ブロックでロケットつくろうかな！',
+    'このつみき、にじいろにしたい！',
+    'むずかしいな〜、でもがんばる！',
+    'やったー！たかくつめた！',
+    'つみきたおれないようにそっとね',
+  ],
+  play_ball: [
+    'ボールなげたい！えいっ！',
+    'ボールどこいったっけ？',
+    'もっとたかくなげられるかな！',
+    'ころころするの、たのしいよ！',
+    'ボールあそびさいこう！',
+    'うまくなげられたよ！みてた？',
+  ],
+  play_dino: [
+    'きょうりゅうのおもちゃ、だいすきなんだ！',
+    'きょうりゅうってむかしほんとにいたんだよね！すごい！',
+    'きょうりゅう、いちばんつよいのなんだろう',
+    'きょうりゅうさん、げんき？',
+    'ガオー！きょうりゅうだぞー！',
+    'きょうりゅうとあそぶの、たのしい！',
+    'きょうりゅうのなまえっていっぱいあるよね',
+  ],
+  walk: [
+    'どこいこうかな〜',
+    'てくてくてく、おさんぽ中！',
+    'うごくのきもちいいな！',
+    'なにかいいことないかな？',
+    'たのしいことさがしてるんだよ！',
+    'あ、そうだ！いいこと思いついた！',
+  ],
+  sleep: [
+    'むにゃむにゃ…きょうりゅう…',
+    'zzz…つみき…たかい…',
+    'むにゃ…たのしい…ゆめ…',
+    'すやすや…',
+  ],
+  response: [
+    'そうなんだ！しらなかった！',
+    'えへへ、ありがとう！',
+    'ほんと？！すごーい！',
+    'うん！たのしいよ！',
+    'そっかそっか！なるほどね〜',
+    'ねえねえ、もっとおしえて！',
+    'それ、おもしろそう！やってみたい！',
+    'へえ〜！そうなんだ！',
+    'わー！それはしらなかった！',
+    'ふふん、そうだよね！',
+    'えー、ほんとに？！',
+    'ありがとう、うれしいな！',
+    'いっしょにあそぼうよ！',
+    'おもしろいね！もっとはなそう！',
+  ],
+};
+
+function randomFallback(isMonologue) {
+  let pool;
+  if (!isMonologue) {
+    pool = FALLBACK_LINES.response;
+  } else if (char.state === 'sleep') {
+    pool = FALLBACK_LINES.sleep;
+  } else if (char.state === 'play' && char.heldToy) {
+    pool = FALLBACK_LINES[`play_${char.heldToy.type}`] || FALLBACK_LINES.day;
+  } else if (char.state === 'walkL' || char.state === 'walkR') {
+    pool = FALLBACK_LINES.walk;
+  } else {
+    pool = FALLBACK_LINES[getTimePhase()] || FALLBACK_LINES.day;
+  }
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+// =====================
+// OLLAMA API
+// =====================
+function buildSystemPrompt() {
+  return `あなたは7歳の元気な子供「${childName}」です。性別にとらわれず、自由で明るく、すくすく育っています。おもちゃで遊ぶのが大好きで、恐竜・積み木・ボールが特にお気に入りです。短く、子供らしい話し方をしてください。1〜2文で答えます。難しい言葉は使いません。「だよ」「だね」「すごい！」「やった！」などを使います。プレイヤーに話しかけられたら、友達として元気よく返事してください。逆に質問してくれてもいい。`;
+}
+
+async function askOllama(userMessage, isMonologue = false) {
+  if (isWaitingAI) return;
+  isWaitingAI = true;
+  document.getElementById('chat-send').disabled = true;
+
+  let messages = [{ role: 'system', content: buildSystemPrompt() }];
+  if (!isMonologue) {
+    messages = messages.concat(chatHistory);
+    messages.push({ role: 'user', content: userMessage });
+  } else {
+    messages.push({ role: 'user', content: userMessage });
+  }
+
+  let fullText = '';
+  try {
+    const res = await fetch(OLLAMA_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: OLLAMA_MODEL, messages, stream: true }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = decoder.decode(value);
+      const lines = chunk.split('\n').filter(l => l.trim());
+      for (const line of lines) {
+        try {
+          const obj = JSON.parse(line);
+          if (obj.message?.content) fullText += obj.message.content;
+        } catch {}
+      }
+    }
+    fullText = fullText.trim();
+    if (!fullText) fullText = 'えへへ...';
+  } catch (e) {
+    if (!isMonologue) showError('Ollamaに接続できません。フォールバックセリフを使用中。');
+    fullText = randomFallback(isMonologue);
+  }
+
+  // Update history
+  if (!isMonologue) {
+    chatHistory.push({ role: 'user', content: userMessage });
+    chatHistory.push({ role: 'assistant', content: fullText });
+    if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
+  }
+
+  showBubble(fullText);
+  addChatEntry('child', childName, fullText);
+  isWaitingAI = false;
+  document.getElementById('chat-send').disabled = false;
+}
+
+function scheduleMonologue() {
+  const delay = MONOLOGUE_INTERVAL_MIN + Math.random() * (MONOLOGUE_INTERVAL_MAX - MONOLOGUE_INTERVAL_MIN);
+  monologueTimer = setTimeout(async () => {
+    const ctx = getActivityContext();
+    await askOllama(`${ctx}その様子を見て、一言つぶやいて。`, true);
+    scheduleMonologue();
+  }, delay);
+}
+
+// =====================
+// CHAT UI
+// =====================
+function addChatEntry(type, name, text) {
+  const log = document.getElementById('chat-log');
+  const div = document.createElement('div');
+  div.className = `chat-entry ${type}`;
+  const emoji = type === 'child' ? '👦' : '🙂';
+  div.innerHTML = `
+    <div class="chat-avatar ${type}">${emoji}</div>
+    <div class="chat-body">
+      <div class="chat-name">${name}</div>
+      <div class="chat-text">${text}</div>
+    </div>`;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function showError(msg) {
+  const toast = document.getElementById('error-toast');
+  toast.textContent = msg;
+  toast.style.display = 'block';
+  setTimeout(() => { toast.style.display = 'none'; }, 6000);
+}
+
+// =====================
+// MAIN LOOP
+// =====================
+function render(ts) {
+  const dt = lastTime ? ts - lastTime : 16;
+  lastTime = ts;
+
+  updateGameTime(dt);
+
+  ctx.clearRect(0, 0, 700, 520);
+  drawBackground();
+  drawToys();
+  drawCharacter();
+  drawZZZ();
+  drawBubble();
+  updateCharacter(dt);
+
+  // Update chat header with game time
+  const { h, m } = getGameTime();
+  const phase = getTimePhase();
+  const phaseEmoji = { morning:'🌅', day:'☀️', evening:'🌇', night:'🌙' }[phase];
+  document.getElementById('chat-header').textContent =
+    `💬 チャット　${phaseEmoji} ${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
+
+  requestAnimationFrame(render);
+}
+
+// =====================
+// INPUT
+// =====================
+document.getElementById('chat-send').addEventListener('click', sendPlayerMessage);
+document.getElementById('chat-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') sendPlayerMessage();
+});
+
+function sendPlayerMessage() {
+  const input = document.getElementById('chat-input');
+  const text = input.value.trim();
+  if (!text || isWaitingAI) return;
+  input.value = '';
+  addChatEntry('player', 'あなた', text);
+  askOllama(text, false);
+}
+
+// =====================
+// START SCREEN
+// =====================
+document.getElementById('start-btn').addEventListener('click', startGame);
+document.getElementById('name-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') startGame();
+});
+
+function startGame() {
+  const val = document.getElementById('name-input').value.trim();
+  childName = val || 'わたた';
+  document.getElementById('start-screen').style.display = 'none';
+  // Initial greeting after short delay
+  setTimeout(() => {
+    askOllama(`はじめまして！あなたの名前は「${childName}」です。元気よく自己紹介してください。`, true);
+    scheduleMonologue();
+  }, 1500);
+  char.stateTimer = 5000;
+  requestAnimationFrame(render);
+}
+</script>
+</body>
+</html>
