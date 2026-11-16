@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>LBC sprite preview</title>
+<style>
+  body { background: #cdbf9f; font: 12px sans-serif; color: #3d2b2b; margin: 12px; }
+  canvas { image-rendering: pixelated; background: #f6e7c8; border: 1px solid #93613a; }
+  h2 { font-size: 13px; margin: 10px 0 4px; }
+</style>
+</head>
+<body>
+<h2>子供のポーズ（×4）</h2>
+<canvas id="poses"></canvas>
+<h2>家具・おもちゃ・小物（×3）</h2>
+<canvas id="props"></canvas>
+<script src="../js/config.js"></script>
+<script src="../js/palette.js"></script>
+<script src="../js/sprites.js"></script>
+<script src="../js/props.js"></script>
+<script src="../js/room.js"></script>
+<script src="../js/child.js"></script>
+<script>
+// 全ポーズ・全スプライトを一覧する確認用ページ
+(function () {
+  const { gfx: G, SPR } = LBC;
+  const c = LBC.child;
+  const POSES = [
+    ['idle', {}], ['blink', { blink: 99 }], ['happy', { eyes: 'happy', mouth: 'open' }], ['wide', { eyes: 'wide', mouth: 'o' }],
+    ['sleepy', { eyes: 'sleepy' }], ['yawn', { arms: 'mouth', mouth: 'big', eyes: 'closed' }], ['up', { arms: 'up', eyes: 'closed' }], ['cheer', { arms: 'cheer', eyes: 'happy' }],
+    ['roar', { arms: 'roar', mouth: 'big' }], ['tummy', { arms: 'tummy', mouth: 'flat' }], ['pj', { outfit: 'pj' }], ['back', { view: 'back' }],
+    ['reachUp', { view: 'back', arms: 'reachUp' }], ['sit', { body: 'sit' }], ['stack', { body: 'sit', arms: 'stack', eyes: 'down' }], ['read', { body: 'sit', arms: 'hold', eyes: 'down', mouth: 'flat', held: { kind: 'book', color: 'b' } }],
+    ['walk0', { view: 'side', moving: true, walkPhase: 0, arms: 'swing' }], ['walk1', { view: 'side', moving: true, walkPhase: 1, arms: 'swing' }], ['walk2', { view: 'side', moving: true, walkPhase: 2, arms: 'swing' }], ['walk3', { view: 'side', moving: true, walkPhase: 3, arms: 'swing' }],
+    ['left', { view: 'side', dir: -1, moving: true, walkPhase: 0, arms: 'swing' }], ['carry', { view: 'side', arms: 'carry', held: { kind: 'dino' } }], ['reach', { view: 'side', arms: 'reach' }], ['kick', { view: 'side', kick: 99 }],
+    ['chair', { view: 'side', body: 'chair', arms: 'draw', eyes: 'down' }], ['eat', { view: 'side', body: 'chair', arms: 'eat' }], ['pj side', { view: 'side', outfit: 'pj', eyes: 'sleepy' }], ['ball', { view: 'side', arms: 'carry', held: { kind: 'ball' } }],
+  ];
+  const base = Object.assign({}, c);
+  const cols = 8, cw = 40, ch = 44;
+  const pc = document.getElementById('poses');
+  pc.width = cols * cw; pc.height = Math.ceil(POSES.length / cols) * ch;
+  pc.style.width = pc.width * 4 + 'px';
+  const px = pc.getContext('2d');
+  POSES.forEach(([name, o], i) => {
+    Object.assign(c, base, { x: 0, y: 0, z: 0, dir: 1, view: 'front', body: 'stand', arms: 'down', eyes: 'open', mouth: 'smile', outfit: 'day', moving: false, blink: 0, kick: 0, held: null, t: 0 }, o);
+    c.x = (i % cols) * cw + 20; c.y = Math.floor(i / cols) * ch + 40;
+    c.draw(px);
+  });
+
+  const items = [];
+  const add = (s) => { if (s && s.getContext) items.push(s); else if (Array.isArray(s)) s.forEach(add); else if (s && typeof s === 'object') Object.values(s).forEach(add); };
+  ['bed', 'blankets', 'table', 'chair', 'shelf', 'plant', 'boxEmpty', 'boxFull', 'window', 'clock', 'lampOn', 'lampOff', 'frame', 'rug', 'block', 'ball', 'dino', 'bookClosed', 'bookFront', 'food', 'paper', 'paperHeld', 'drawing', 'emote', 'cloud', 'cloud2'].forEach((k) => add(SPR[k]));
+  const qc = document.getElementById('props');
+  qc.width = 420; qc.height = 230;
+  qc.style.width = qc.width * 3 + 'px';
+  const qx = qc.getContext('2d');
+  let x = 3, y = 3, rowH = 0;
+  items.forEach((s) => {
+    if (x + s.width > qc.width - 3) { x = 3; y += rowH + 4; rowH = 0; }
+    qx.drawImage(s, x, y);
+    x += s.width + 4; rowH = Math.max(rowH, s.height);
+  });
+})();
+</script>
+</body>
+</html>
